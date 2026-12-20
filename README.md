@@ -1,6 +1,6 @@
 # From Agents to Reliable Systems: Building Fault-Tolerant AI Agents with Python
 
-**PyCon US 2027 · 30-minute Talk**
+**Technical overview · Python, distributed systems, and agent reliability**
 
 ## Why impressive agents still fail
 
@@ -137,9 +137,3 @@ Retries are not inherently safe. Checkpoints do not guarantee external exactly-o
 
 Examples should remain independent of internal infrastructure and use mock or publicly shareable data.
 
-## Conference context
-
-- **Event:** PyCon US 2027
-- **Format:** 30-minute talk
-- **Topic:** Python, AI agents, distributed systems, DevOps, and reliability
-- **Author:** Sumit Pandey ([`@sqrt676`](https://github.com/sqrt676))
