@@ -1,53 +1,70 @@
 # From Agents to Reliable Systems: Building Fault-Tolerant AI Agents with Python
 
-**PyCon US 2027 | 30-minute Talk | Architecture and demo companion**
+**PyCon US 2027 · 30-minute Talk**
 
-A multi-step agent can look impressive in a notebook and still fail in ordinary production conditions. A tool times out. A worker restarts. An external operation succeeds but its acknowledgement is lost. The agent retries, and suddenly the same action has happened twice.
+## Why impressive agents still fail
 
-This project explores how to make Python agent workflows recover from failures without losing state or repeating important side effects.
+A multi-step agent can work perfectly in a notebook and become unreliable at its first production boundary: a tool times out, a worker restarts, or an external operation succeeds before its acknowledgement is lost.
 
-> **Project status:** This README documents the proposed talk demonstration and design decisions. Match the repository's implementation status and run instructions to code actually present before publishing. No completed demo or test results are claimed here.
+A naive retry turns one logical operation into two side effects. A missing checkpoint starts the workflow from the beginning. Invalid tool output silently corrupts downstream state. These failures are not edge cases—they define the engineering discipline required to turn agent demonstrations into dependable systems.
 
-## The failure-driven story
+This project explores the patterns that make Python agent workflows resilient: bounded retries, stable operation identities, persisted state, validation, explicit recovery paths, and human control for ambiguous outcomes.
 
-| Failure | Naive behavior | Pattern to explore |
-| --- | --- | --- |
-| Tool request times out | Retry forever or abandon work | Bounded retries and error classification |
-| Tool succeeds but acknowledgement is lost | Repeat an operation accidentally | Idempotency keys and side-effect-aware recovery |
-| Worker restarts mid-workflow | Start the whole run again | Durable state and resumable execution |
-| Tool output is invalid | Continue with bad state | Schema validation and explicit failure handling |
-| A sensitive action needs approval | Agent proceeds automatically | Human-in-the-loop control and audit trail |
-
-## Python and platform concepts
-
-- **Python:** Tool interfaces, exceptions, retries, state validation, and tests.
-- **LangGraph:** Agent state transitions and checkpoint-oriented graph execution.
-- **Temporal:** Durable workflow execution, retries, and recovery across worker restarts.
-- **MCP:** A standard interface for connecting tools; it does not by itself provide durable execution.
-
-These technologies have different responsibilities. The goal is to show where reliability guarantees come from, rather than suggesting that installing a framework makes an agent fault tolerant.
-
-## Conceptual execution flow
+## Reliability has system boundaries
 
 ```text
-User request
-    |
-Python agent / state machine
-    |
-Tool request with operation ID ----> External tool or mock API
-    |                                     |
-    |<---------- result / timeout --------|
-    |
-Record state and decide: continue, retry, resume, or request approval
-    |
-Final outcome + trace of what happened
+User intent
+    │
+    ▼
+Agent state machine
+    │
+    ├── validate input and tool schema
+    ├── record operation identity
+    ├── classify execution outcome
+    └── decide: continue, retry, resume, or escalate
+          │
+          ▼
+External tool or mock service
+          │
+          ├── success
+          ├── timeout / lost acknowledgement
+          └── invalid or partial response
 ```
 
-A durable workflow engine may coordinate these steps. The implementation must distinguish recording workflow state from controlling a real external side effect.
+The key architectural distinction is that workflow state and external side effects are separate concerns. Persisting a checkpoint does not cancel an operation. A retry does not become safe without an operation contract that supports deduplication or reconciliation.
 
-## Minimal idempotency example
+## Failure-driven architecture
 
-This tiny SQLite example illustrates a local idempotency record, not a complete distributed transaction guarantee:
+| Boundary failure | Uncontrolled behavior | Reliability pattern |
+| --- | --- | --- |
+| Tool timeout | Infinite retries or abandoned state | Bounded retries with classified outcomes |
+| Lost acknowledgement | Duplicate external operation | Stable idempotency keys |
+| Worker restart | Workflow re-executes from scratch | Durable checkpoints and resume logic |
+| Invalid tool output | Bad state propagates downstream | Schema validation and typed failure states |
+| Ambiguous side effect | Agent proceeds automatically | Reconciliation or human approval |
+| Sensitive operation | Autonomous execution | Explicit authorization and audit trail |
+
+Reliability is not a framework feature supplied automatically by installing LangGraph or Temporal. It emerges from contracts, state transitions, evidence, and deliberate handling of uncertain outcomes.
+
+## The execution contract
+
+A robust agent should distinguish at least these states:
+
+```text
+PENDING → RUNNING → COMPLETED
+                  ↘ RETRYABLE_FAILURE
+                  ↘ TERMINAL_FAILURE
+                  ↘ UNKNOWN_OUTCOME
+                         │
+                         ├── reconciled
+                         └── needs approval
+```
+
+Every side-effecting request should carry an operation identity that remains stable across retries and process restarts. Every transition should preserve enough state to explain how the workflow reached its current outcome.
+
+## Idempotency in a small, local example
+
+The following SQLite pattern demonstrates one local deduplication mechanism. It illustrates the contract; it is not a claim of distributed exactly-once execution.
 
 ```python
 import sqlite3
@@ -64,7 +81,7 @@ with sqlite3.connect(":memory:") as db:
         )
         db.commit()
         row = db.execute(
-            "SELECT result FROM operations WHERE operation_id = ?", (operation_id,)
+            "SELECT result FROM operations WHERE operation_id = ?", (operation_id,) 
         ).fetchone()
         return row[0]
 
@@ -72,45 +89,57 @@ with sqlite3.connect(":memory:") as db:
     assert record_once("demo-001", "created-again") == "created"
 ```
 
-In a real workflow, the operation ID must be stable across retries, storage must survive process restarts, and the external system must support idempotency or reconciliation. A local database record alone cannot guarantee exactly-once external execution.
+In a real system, storage durability, external API support, stable operation identifiers, and reconciliation must work together. Exactly-once side effects require both a workflow guarantee and an external execution contract.
 
-## Proposed demonstration sequence
+## Framework roles
 
-1. **Happy path:** An agent completes a multi-step task.
-2. **Injected timeout:** The mock external tool processes an operation, but the client does not receive acknowledgement.
-3. **Naive retry:** The tool is called again without deduplication.
-4. **Recovery:** Use stable operation identifiers, persisted progress, and bounded retries.
-5. **Tests:** Assert the workflow reaches a consistent outcome and identify ambiguous cases requiring human intervention.
+- **Python:** State machines, exceptions, validation, retry policy, and testable tool adapters.
+- **LangGraph:** Agent state transitions and checkpoint-oriented graph execution.
+- **Temporal:** Durable workflow coordination, retry scheduling, and resumable activity execution.
+- **MCP:** A standard tool interface, with reliability supplied by surrounding state and execution logic.
 
-The demo should use mock or synthetic operations. It must not trigger real financial transactions, emails, or other consequential external actions.
+These tools solve different parts of the system. Their value lies in making state, retries, and recovery policies explicit rather than hidden inside prompt logic.
 
-## What to measure
+## Demonstration journey
 
-- Successful completion and recovery rate for each injected failure.
-- Number of tool executions versus logical operations.
+1. **Happy path:** a multi-step mock operation completes successfully.
+2. **Timeout injection:** the external operation succeeds while the acknowledgement disappears.
+3. **Naive retry:** the logical operation is submitted a second time.
+4. **Recovery:** stable identities and persisted progress produce one consistent outcome.
+5. **Worker restart:** execution resumes at the latest checkpoint instead of restarting.
+6. **Human control:** an ambiguous result is surfaced for reconciliation rather than guessed through.
+
+The demonstration uses only mock or synthetic operations. It never needs to trigger real financial transactions, messages, or other consequential side effects.
+
+## Signals worth measuring
+
+- Logical operations versus tool executions.
 - Duplicate side effects prevented or detected.
-- Execution time, retry count, and recovery duration.
-- Cases that cannot be reconciled automatically.
+- Recovery and successful-completion rates.
+- Retry count, latency, and recovery duration.
+- Checkpoint and restart behavior.
+- Outcomes that require reconciliation or approval.
 
-Measurements must include the test scenario, configuration, and exact code revision.
+A benchmark should include the injected fault, configuration, code revision, and result trail—not only the successful happy path.
 
-## Planned repository additions
+## Operating principles
 
-- Minimal agent state machine and mock tool service.
-- Deterministic fault injection for timeout and worker-restart scenarios.
-- Checkpoint or durable-workflow examples with clearly separated responsibilities.
-- Unit and repeatable integration tests.
-- Diagrams and instructions for reproducing the demo locally.
+- Bounded retries are safer than endless retries.
+- State should be explicit, typed, persisted, and inspectable.
+- Timeouts are uncertain outcomes, not necessarily failures.
+- Side effects require identity, verification, or an external deduplication contract.
+- Human approval is a reliability mechanism, not a user-interface afterthought.
+- Mock boundaries make fault injection deterministic and reproducible.
 
-## Boundaries and limitations
+## Scope and safety
 
-Retries are not inherently safe. Checkpoints are not the same as external side-effect guarantees. Idempotency often depends on the external API contract. Human approval may be needed when an operation has an ambiguous outcome.
+Retries are not inherently safe. Checkpoints do not guarantee external exactly-once execution. Idempotency depends on API contracts, and ambiguous outcomes may require human judgment.
 
-Examples should be independent of internal employer infrastructure and use mock or publicly shareable data.
+Examples should remain independent of internal infrastructure and use mock or publicly shareable data.
 
 ## Conference context
 
 - **Event:** PyCon US 2027
-- **Format:** Talk (30 minutes)
+- **Format:** 30-minute talk
 - **Topic:** Python, AI agents, distributed systems, DevOps, and reliability
-- **Author:** Sumit Pandey ([@sqrt676](https://github.com/sqrt676))
+- **Author:** Sumit Pandey ([`@sqrt676`](https://github.com/sqrt676))
